@@ -1,70 +1,38 @@
-"""Streamlit front end for MarineGuard AI (no API server required)."""
+"""Streamlit entrypoint for MarineGuard AI V4 (no API server required).
+
+Thin wiring only: page config, theme (implementing the supplied
+MarineGuard_Design_Kit visual reference), brand mark, top navigation
+across the four approved destinations (Home, Inspection, Inspection
+History, Reports), and the cross-page navigation registry. All
+model/inference logic stays in the unmodified ``inference.py``; every
+other module is presentation, state, or service code.
+"""
 from __future__ import annotations
 
-from pathlib import Path
-from threading import Lock
-
 import streamlit as st
-from PIL import Image, UnidentifiedImageError
 
-from inference import load_model, png_bytes, predict
+from state.navigation import PAGES
+from ui_theme import apply_logo, inject_theme
+from views.home import render_home
+from views.inspection import render_inspection
+from views.inspection_history import render_inspection_history
+from views.reports import render_reports
 
-BASE_DIR = Path(__file__).resolve().parent
-MODEL_FILE = BASE_DIR.parent / "models" / "best.pt"
+st.set_page_config(page_title="MarineGuard AI", layout="wide")
 
-st.set_page_config(page_title="MarineGuard AI", page_icon="🌊", layout="wide")
-st.title("🌊 MarineGuard AI")
-st.caption("Bistrina-focused prototype · Underwater Net and Rope detection")
-st.write("Upload an underwater image to visualize candidate fishing net and rope detections.")
+inject_theme()
 
+pages = [
+    st.Page(render_home, title="Home", default=True, url_path="home"),
+    st.Page(render_inspection, title="Inspection", url_path="inspection"),
+    st.Page(render_inspection_history, title="Inspection History", url_path="inspection-history"),
+    st.Page(render_reports, title="Reports", url_path="reports"),
+]
+PAGES["home"] = pages[0]
+PAGES["inspection"] = pages[1]
+PAGES["inspection_history"] = pages[2]
+PAGES["reports"] = pages[3]
 
-@st.cache_resource(show_spinner="Loading the MarineGuard model...")
-def model_resource():
-    # Cached across Streamlit reruns; a lock prevents concurrent inference calls
-    # on the shared Ultralytics object.
-    return load_model(MODEL_FILE), Lock()
-
-
-uploaded = st.file_uploader("Choose an image", type=["jpg", "jpeg", "png"])
-
-if uploaded is not None:
-    try:
-        with Image.open(uploaded) as im:
-            original = im.copy()
-
-        model, inference_lock = model_resource()
-        with st.spinner("Detecting Nets and Ropes..."):
-            with inference_lock:
-                annotated, detections = predict(original, model)
-
-        left, right = st.columns(2)
-        with left:
-            st.subheader("Input")
-            st.image(original, use_container_width=True)
-        with right:
-            st.subheader("Prediction")
-            st.image(annotated, use_container_width=True)
-
-        if detections:
-            st.success(f"{len(detections)} candidate detection(s)")
-            st.dataframe(detections, use_container_width=True, hide_index=True)
-        else:
-            st.info("No Net or Rope was detected at the current thresholds. This does not prove the image is free of debris.")
-
-        st.download_button(
-            "Download annotated image",
-            data=png_bytes(annotated),
-            file_name="marineguard_detection.png",
-            mime="image/png",
-        )
-    except FileNotFoundError as exc:
-        st.error(str(exc))
-    except (UnidentifiedImageError, OSError) as exc:
-        st.error(f"Unable to read image: {exc}")
-    except Exception as exc:
-        st.error(f"Inference failed: {exc}")
-
-st.caption(
-    "Research prototype for imagery similar to the Bistrina data. "
-    "Predictions can be incorrect or incomplete and require human verification."
-)
+apply_logo()
+navigation = st.navigation(pages, position="top")
+navigation.run()

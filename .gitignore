@@ -30,3 +30,8 @@ venv/
 Thumbs.db
 # Reproduction artifacts
 reproduction_outputs/
+
+# MarineGuard local secrets and data
+.streamlit/secrets.toml
+local_data/
+test_gemini.py
