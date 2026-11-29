@@ -2,3 +2,6 @@ streamlit>=1.45,<2
 ultralytics==8.4.216
 Pillow>=10.4
 numpy>=1.26,<3
+
+google-genai>=1.0,<3
+reportlab>=4.0,<6
