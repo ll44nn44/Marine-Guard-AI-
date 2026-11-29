@@ -1,0 +1,10 @@
+# MarineGuard AI - YOLO11 Dataset Configuration
+path: ./MarineGuard_YOLO_Dataset
+train: images/train
+val: images/val
+test: images/test
+
+nc: 2
+names:
+  0: Net
+  1: Rope
