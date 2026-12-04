@@ -1,64 +1,146 @@
-"""Professional PDF inspection report generation.
-
-No team-owned PDF generator was found anywhere in the supplied project
-(see ``docs/UI_INTEGRATION_CONTRACT.md``), so this is an isolated
-UI-layer implementation using ReportLab (new dependency — see
-``requirements.txt`` and ``docs/UI_IMPLEMENTATION_MANIFEST.md``), kept
-behind a narrow function the team can replace later.
-
-Builds a real, structured A4 document from embedded text and images —
-never a screenshot of the application.
-"""
+"""Render approved inspection data as a paginated, in-memory A4 PDF."""
 from __future__ import annotations
 
 import io
+import math
+from xml.sax.saxutils import escape
 
 from PIL import Image as PILImage
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
-from reportlab.platypus import (
-    Image as RLImage,
-    PageBreak,
-    Paragraph,
-    SimpleDocTemplate,
-    Spacer,
-    Table,
-    TableStyle,
-)
+from reportlab.platypus import Image as RLImage, KeepTogether, Paragraph, SimpleDocTemplate, Table, TableStyle
 
 ATLANTIC = colors.HexColor("#163B52")
 MARINE = colors.HexColor("#286A89")
-SLATE = colors.HexColor("#607784")
+SLATE = colors.HexColor("#526875")
 BORDER = colors.HexColor("#D7E1E6")
-CONFIRMED = colors.HexColor("#287B63")
-REJECTED = colors.HexColor("#B64F51")
-PENDING = colors.HexColor("#96723B")
+PALE = colors.HexColor("#EEF5F7")
+INK = colors.HexColor("#203E49")
+WIDTH = A4[0] - 32 * mm - 12  # default frame padding on both sides
 
 
 def _styles():
-    styles = getSampleStyleSheet()
-    styles.add(ParagraphStyle("MGTitle", fontSize=22, leading=26, textColor=ATLANTIC, fontName="Helvetica-Bold", spaceAfter=2))
-    styles.add(ParagraphStyle("MGSubtitle", fontSize=11, leading=14, textColor=SLATE, spaceAfter=14))
-    styles.add(ParagraphStyle("MGSection", fontSize=13, leading=16, textColor=ATLANTIC, fontName="Helvetica-Bold", spaceBefore=16, spaceAfter=6))
-    styles.add(ParagraphStyle("MGBody", fontSize=10, leading=15, textColor=colors.HexColor("#203E49")))
-    styles.add(ParagraphStyle("MGCaption", fontSize=8.5, leading=11, textColor=SLATE))
-    styles.add(ParagraphStyle("MGBrand", fontSize=10.5, leading=13, textColor=MARINE, fontName="Helvetica-Bold", spaceAfter=10))
-    return styles
+    body = ParagraphStyle("MGBody", fontName="Helvetica", fontSize=10, leading=13, textColor=INK, spaceAfter=3, allowOrphans=0, allowWidows=0)
+    return {
+        "body": body,
+        "title": ParagraphStyle("MGTitle", parent=body, fontName="Helvetica-Bold", fontSize=25, leading=30, textColor=ATLANTIC, spaceAfter=3, keepWithNext=1),
+        "brand": ParagraphStyle("MGBrand", parent=body, fontName="Helvetica-Bold", fontSize=10, textColor=MARINE, spaceAfter=3, keepWithNext=1),
+        "section": ParagraphStyle("MGSection", parent=body, fontName="Helvetica-Bold", fontSize=13, leading=17, textColor=ATLANTIC, spaceBefore=8, spaceAfter=4, keepWithNext=1),
+        "caption": ParagraphStyle("MGCaption", parent=body, fontSize=8.5, leading=11, textColor=SLATE, spaceAfter=3),
+        "label": ParagraphStyle("MGLabel", parent=body, fontName="Helvetica-Bold", fontSize=9, leading=12, spaceAfter=0),
+        "cell": ParagraphStyle("MGCell", parent=body, fontSize=9, leading=12, spaceAfter=0),
+        "head": ParagraphStyle("MGHead", parent=body, fontName="Helvetica-Bold", fontSize=9, leading=12, textColor=colors.white, spaceAfter=0),
+        "image": ParagraphStyle("MGImage", parent=body, fontName="Helvetica-Bold", textColor=MARINE, spaceBefore=7, spaceAfter=4, keepWithNext=1),
+    }
+
+
+def _p(value, style):
+    return Paragraph(escape(str(value)).replace("\n", "<br/>"), style)
 
 
 def _footer(canvas, doc):
     canvas.saveState()
+    canvas.setStrokeColor(MARINE)
+    canvas.setLineWidth(1.5)
+    canvas.line(16 * mm, A4[1] - 10 * mm, A4[0] - 16 * mm, A4[1] - 10 * mm)
+    canvas.setStrokeColor(BORDER)
+    canvas.setLineWidth(0.5)
+    canvas.line(16 * mm, 13 * mm, A4[0] - 16 * mm, 13 * mm)
     canvas.setFont("Helvetica", 8)
     canvas.setFillColor(SLATE)
-    canvas.drawString(20 * mm, 12 * mm, "MarineGuard AI — research prototype. Every finding requires human verification.")
-    canvas.drawRightString(190 * mm, 12 * mm, f"Page {doc.page}")
+    canvas.drawString(16 * mm, 8.5 * mm, "MarineGuard AI | Research prototype")
+    canvas.drawRightString(A4[0] - 16 * mm, 8.5 * mm, f"Page {doc.page}")
     canvas.restoreState()
 
 
-def _status_color(status: str):
-    return {"Confirmed": CONFIRMED, "Rejected": REJECTED, "Pending": PENDING}.get(status, PENDING)
+def _table(rows, fractions, header=True):
+    table = Table(rows, colWidths=[WIDTH * f for f in fractions], repeatRows=int(header), hAlign="LEFT", splitByRow=1)
+    commands = [
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 8),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("LINEBELOW", (0, 0), (-1, -1), 0.5, BORDER),
+        ("BOX", (0, 0), (-1, -1), 0.5, BORDER),
+    ]
+    if header:
+        commands += [("BACKGROUND", (0, 0), (-1, 0), ATLANTIC), ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, PALE])]
+    else:
+        commands += [("ROWBACKGROUNDS", (0, 0), (-1, -1), [PALE, colors.white])]
+    table.setStyle(TableStyle(commands))
+    return table
+
+
+def _report_parts(text, source, facts, limitations):
+    """Hide only exact generated duplicates; keep edited facts and free text.
+
+    The two existing reporting adapters embed authoritative facts in their
+    editable text. Unknown/custom sources are left intact.
+    """
+    unique_limits = list(dict.fromkeys(str(x) for x in limitations))
+    narrative, model = [], []
+    if not text:
+        return narrative, model, unique_limits
+    generated = source.startswith(("Gemini AI narrative", "Structured summary"))
+    if not generated:
+        return [text], model, unique_limits
+    duplicate_lines = {
+        "MARINEGUARD AI — INSPECTION REPORT", "STRUCTURED INSPECTION SUMMARY (not AI-generated)",
+        "HUMAN-CONFIRMED FINDINGS", "Human-confirmed candidate detections:", "REVIEW STATUS",
+        "AI-GENERATED NARRATIVE (review before approving report)",
+        *facts,
+    }
+    section = "narrative"
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line in ("MODEL IDENTIFICATION", "Model identification:"):
+            section = "model"
+            continue
+        if line in ("MODEL LIMITATIONS", "Model limitations to disclose alongside this summary:"):
+            section = "limits"
+            continue
+        if line == "Reviewer notes:":
+            section = "narrative"
+        if not line:
+            if section == "narrative":
+                narrative.append("")
+            section = "narrative"
+            continue
+        if line in duplicate_lines:
+            section = "narrative"
+            continue
+        item = line[2:] if line.startswith("- ") else line
+        if item in unique_limits:
+            continue
+        if section == "model":
+            model.append(item)
+        elif section == "limits":
+            unique_limits.append(item)
+        else:
+            narrative.append(raw)
+    return [p.strip() for p in "\n".join(narrative).split("\n\n") if p.strip()], list(dict.fromkeys(model)), unique_limits
+
+
+def _fit_image(data):
+    with PILImage.open(io.BytesIO(data)) as image:
+        w, h = image.size
+    scale = min((WIDTH / 2 - 16) / w, (62 * mm) / h)
+    return RLImage(io.BytesIO(data), width=w * scale, height=h * scale)
+
+
+def _confidence(value):
+    if value is None:
+        return "Not available"
+    try:
+        score = float(value)
+        if math.isfinite(score) and 0 <= score <= 1:
+            return f"{score * 100:.0f}%"
+    except (ValueError, TypeError):
+        pass
+    return "Not available"
 
 
 def generate_inspection_pdf(
@@ -76,138 +158,71 @@ def generate_inspection_pdf(
     images: list[dict],
     model_limitations: list[str],
 ) -> bytes:
-    """Return a complete PDF document as bytes.
-
-    ``images`` is a list of dicts with keys: ``name``, ``original_png``,
-    ``annotated_png`` (both PNG bytes), and ``detections`` (list of dicts
-    with ``class_name``, ``confidence``, ``status``).
-    """
-    styles = _styles()
+    """Return PDF bytes using the existing report payload and image dictionaries."""
+    s = _styles()
     buffer = io.BytesIO()
-    doc = SimpleDocTemplate(
-        buffer, pagesize=A4,
-        topMargin=20 * mm, bottomMargin=20 * mm, leftMargin=20 * mm, rightMargin=20 * mm,
-        title=f"MarineGuard AI Inspection Report {inspection_id}",
-    )
-    story = []
-
-    # --- Header -----------------------------------------------------
-    story.append(Paragraph("MARINEGUARD AI", styles["MGBrand"]))
-    story.append(Paragraph("Inspection Report", styles["MGTitle"]))
-    story.append(Paragraph("AI-assisted underwater fishing-gear inspection — human-verified findings", styles["MGSubtitle"]))
-
-    meta_table = Table(
-        [
-            ["Inspection ID", inspection_id, "Date", inspection_date],
-            ["Report status", report_status, "Images processed", str(images_processed)],
-        ],
-        colWidths=[32 * mm, 48 * mm, 32 * mm, 48 * mm],
-    )
-    meta_table.setStyle(TableStyle([
-        ("FONT", (0, 0), (-1, -1), "Helvetica", 9),
-        ("FONT", (0, 0), (0, -1), "Helvetica-Bold", 9),
-        ("FONT", (2, 0), (2, -1), "Helvetica-Bold", 9),
-        ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#203E49")),
-        ("BOX", (0, 0), (-1, -1), 0.5, BORDER),
-        ("INNERGRID", (0, 0), (-1, -1), 0.5, BORDER),
-        ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#F7F6F2")),
-        ("BACKGROUND", (2, 0), (2, -1), colors.HexColor("#F7F6F2")),
-        ("TOPPADDING", (0, 0), (-1, -1), 5),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-        ("LEFTPADDING", (0, 0), (-1, -1), 6),
-    ]))
-    story.append(meta_table)
-
-    # --- Verified findings -------------------------------------------
-    story.append(Paragraph("Verified Findings", styles["MGSection"]))
-    findings_table = Table(
-        [
-            ["Confirmed Net", "Confirmed Rope", "Rejected", "Pending", "Reviews complete"],
-            [str(confirmed_net), str(confirmed_rope), str(rejected_candidates), str(pending_candidates),
-             f"{images_reviewed_complete}/{images_processed}"],
-        ],
-        colWidths=[26 * mm] * 4 + [36 * mm],
-    )
-    findings_table.setStyle(TableStyle([
-        ("FONT", (0, 0), (-1, 0), "Helvetica-Bold", 8.5),
-        ("FONT", (0, 1), (-1, 1), "Helvetica-Bold", 14),
-        ("TEXTCOLOR", (0, 0), (-1, 0), SLATE),
-        ("TEXTCOLOR", (0, 1), (-1, 1), ATLANTIC),
-        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-        ("BOX", (0, 0), (-1, -1), 0.5, BORDER),
-        ("INNERGRID", (0, 0), (-1, -1), 0.5, BORDER),
-        ("TOPPADDING", (0, 0), (-1, -1), 6),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-    ]))
-    story.append(findings_table)
-    story.append(Paragraph(
-        "Confirmed counts include only candidate detections a human reviewer explicitly "
-        "confirmed. Pending candidates are not counted as verified findings.",
-        styles["MGCaption"],
-    ))
-
-    # --- Narrative -----------------------------------------------------
-    story.append(Paragraph("Findings Narrative", styles["MGSection"]))
-    if narrative_text:
-        story.append(Paragraph(f"<i>Source: {narrative_source}</i>", styles["MGCaption"]))
-        story.append(Spacer(1, 4))
-        for para in narrative_text.split("\n\n"):
-            clean = para.replace("\n", "<br/>").strip()
-            if clean:
-                story.append(Paragraph(clean, styles["MGBody"]))
-                story.append(Spacer(1, 4))
+    doc = SimpleDocTemplate(buffer, pagesize=A4, topMargin=14 * mm, bottomMargin=17 * mm, leftMargin=16 * mm, rightMargin=16 * mm, title=f"MarineGuard AI Inspection Report {inspection_id}")
+    p = lambda value, key="body": _p(value, s[key])
+    story = [p("MARINEGUARD AI", "brand"), p("Marine inspection report", "title"), p("AI-assisted underwater fishing-gear inspection", "caption")]
+    story.append(_table([
+        [p("Inspection ID", "label"), p(inspection_id, "cell"), p("Date", "label"), p(inspection_date, "cell")],
+        [p("Report status", "label"), p(report_status, "cell"), p("Reviewed / processed", "label"), p(f"{images_reviewed_complete} / {images_processed}", "cell")],
+    ], [.19, .32, .22, .27], header=False))
+    story += [p("01  Inspection overview", "section"), p("Report approval and detection verification are separate decisions. The findings below reflect the recorded human review.")]
+    story += [p("02  Human-verified findings", "section"), _table([
+        [p(x, "head") for x in ("Confirmed nets", "Confirmed ropes", "Total confirmed", "Rejected", "Pending")],
+        [p(x, "label") for x in (confirmed_net, confirmed_rope, confirmed_net + confirmed_rope, rejected_candidates, pending_candidates)],
+    ], [.22, .22, .22, .17, .17]), p("Only confirmed candidates are verified findings; rejected and pending candidates are excluded.", "caption")]
+    facts = {
+        f"Inspection ID: {inspection_id}", f"Inspection date: {inspection_date}",
+        f"Images processed: {images_processed}", f"Images with completed review: {images_reviewed_complete}",
+        f"Images with a completed review: {images_reviewed_complete}",
+        f"Total confirmed: {confirmed_net + confirmed_rope}", f"Net: {confirmed_net}", f"- Net: {confirmed_net}", f"Rope: {confirmed_rope}", f"- Rope: {confirmed_rope}",
+        f"Rejected candidates: {rejected_candidates}", f"Rejected candidate detections: {rejected_candidates}",
+        f"Pending (unreviewed) candidates: {pending_candidates}", f"Pending (unreviewed) candidate detections: {pending_candidates}",
+    }
+    paragraphs, model, limits = _report_parts(narrative_text, narrative_source or "", facts, model_limitations)
+    story.append(p("03  Gemini AI narrative" if (narrative_source or "").startswith("Gemini AI narrative") else "03  Narrative summary", "section"))
+    if narrative_source:
+        story.append(p(f"Source: {narrative_source}", "caption"))
+    story.extend(p(x) for x in (paragraphs or ["No additional narrative text provided."]))
+    story.append(p("04  Model identification and limitations", "section"))
+    if model:
+        story.extend(p(x) for x in model)
     else:
-        story.append(Paragraph("Narrative reporting is awaiting integration.", styles["MGBody"]))
-
-    if model_limitations:
-        story.append(Paragraph("Limitations", styles["MGSection"]))
-        for item in model_limitations:
-            story.append(Paragraph(f"&bull; {item}", styles["MGBody"]))
-
-    # --- Visual evidence -------------------------------------------------
-    if images:
-        story.append(PageBreak())
-        story.append(Paragraph("Visual Evidence", styles["MGSection"]))
-        for img in images:
-            story.append(Paragraph(img["name"], styles["MGBody"]))
-            orig = PILImage.open(io.BytesIO(img["original_png"]))
-            annot = PILImage.open(io.BytesIO(img["annotated_png"]))
-            cell_w = 78 * mm
-            orig_h = cell_w * orig.height / orig.width
-            annot_h = cell_w * annot.height / annot.width
-            row = [
-                [RLImage(io.BytesIO(img["original_png"]), width=cell_w, height=orig_h),
-                 RLImage(io.BytesIO(img["annotated_png"]), width=cell_w, height=annot_h)],
-                [Paragraph("Original", styles["MGCaption"]), Paragraph("AI annotated (unreviewed boxes shown as predicted)", styles["MGCaption"])],
-            ]
-            evidence_table = Table(row, colWidths=[cell_w + 4, cell_w + 4])
-            evidence_table.setStyle(TableStyle([
-                ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-                ("BOTTOMPADDING", (0, 0), (-1, 0), 4),
-            ]))
-            story.append(evidence_table)
-
-            det_rows = [["Class", "Confidence", "Status"]]
-            for det in img.get("detections", []):
-                det_rows.append([det["class_name"].title(), f"{det['confidence'] * 100:.0f}%", det["status"]])
-            if len(det_rows) > 1:
-                det_table = Table(det_rows, colWidths=[50 * mm, 35 * mm, 35 * mm])
-                style_cmds = [
-                    ("FONT", (0, 0), (-1, 0), "Helvetica-Bold", 8.5),
-                    ("FONT", (0, 1), (-1, -1), "Helvetica", 8.5),
-                    ("BOX", (0, 0), (-1, -1), 0.5, BORDER),
-                    ("INNERGRID", (0, 0), (-1, -1), 0.5, BORDER),
-                    ("TOPPADDING", (0, 0), (-1, -1), 4),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-                ]
-                for row_idx, det in enumerate(img.get("detections", []), start=1):
-                    style_cmds.append(("TEXTCOLOR", (2, row_idx), (2, row_idx), _status_color(det["status"])))
-                det_table.setStyle(TableStyle(style_cmds))
-                story.append(Spacer(1, 4))
-                story.append(det_table)
-            else:
-                story.append(Paragraph("No candidate detections in this image.", styles["MGCaption"]))
-            story.append(Spacer(1, 12))
-
+        story.append(p("Model identification not specified in the report text.", "caption"))
+    story.extend(p(f"• {x}") for x in limits)
+    for idx, img in enumerate(images, 1):
+        name = f"Image {idx}: {img['name']}"
+        pair = Table([
+            [p("Original underwater image", "label"), p("YOLO-annotated image", "label")],
+            [_fit_image(img["original_png"]), _fit_image(img["annotated_png"])],
+        ], colWidths=[WIDTH / 2] * 2, hAlign="LEFT")
+        pair.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), PALE), ("BOX", (0, 0), (-1, -1), .5, BORDER),
+            ("INNERGRID", (0, 0), (-1, -1), .5, BORDER), ("ALIGN", (0, 1), (-1, 1), "CENTER"),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        detections = img.get("detections", [])
+        block = ([p("05  Visual evidence", "section")] if idx == 1 else []) + [p(name, "image"), pair, p("Boxes show model predictions; review decisions are listed below.", "caption")]
+        if detections:
+            rows = [[p("Candidate / class", "head"), p("Confidence", "head"), p("Review decision", "head")]]
+            for n, det in enumerate(detections, 1):
+                rows.append([p(f"{n}. {str(det.get('class_name', 'Not available')).title()}", "cell"), p(_confidence(det.get("confidence")), "cell"), p(det.get("status") or "Not available", "cell")])
+            table = _table(rows, [.44, .25, .31])
+            # Repeat the image identifier on continuation pages for long tables.
+            if len(detections) > 10:
+                rows.insert(0, [p(name, "head"), "", ""])
+                table = _table(rows, [.44, .25, .31])
+                table.repeatRows = 2
+                table.setStyle(TableStyle([("SPAN", (0, 0), (-1, 0)), ("BACKGROUND", (0, 1), (-1, 1), ATLANTIC)]))
+                story.append(KeepTogether(block))
+                story.append(table)
+                continue
+            block.append(table)
+        else:
+            block.append(p("No candidate detections in this image.", "caption"))
+        story.append(KeepTogether(block))
     doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
     return buffer.getvalue()
