@@ -6,6 +6,13 @@ MarineGuard AI is a computer vision capstone project that detects and localizes 
 
 **Version 1** focuses on imagery similar to the **Bistrina environment** represented in the SeaClear dataset. It is a research prototype, **not a validated system for all marine locations**.
 
+## Live Application
+
+MarineGuard AI is deployed on **Streamlit Community Cloud**.
+
+[**Launch MarineGuard AI**](https://marineguard-techorbit.streamlit.app/)
+
+
 ## What the application does
 
 - Upload an underwater JPG or PNG image.
